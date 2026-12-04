@@ -65,3 +65,15 @@ if (!response.ok) {
 console.log(`Réponse en ${((Date.now() - started) / 1000).toFixed(1)}s :`);
 console.log(body.choices?.[0]?.message?.content ?? JSON.stringify(body));
 console.log('\nLe tour complet a fonctionné. Tu peux sélectionner ce modèle dans Hermes.');
+console.log('Test de la même route via /v1/responses (utilisé par OpenBot et Qoder)…');
+const responseApi = await fetch(`${base}/v1/responses`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ model, input: 'Réponds uniquement par: OK' }),
+});
+const responseBody = await responseApi.json().catch(() => ({}));
+if (responseApi.ok && responseBody.object === 'response') {
+  console.log(`/v1/responses : OK (statut ${responseBody.status}, texte « ${String(responseBody.output_text || '').slice(0, 40)} »)`);
+} else {
+  console.log(`/v1/responses : échec (${responseApi.status}) ${responseBody?.error?.message || ''}`.trim());
+}

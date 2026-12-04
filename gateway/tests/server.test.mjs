@@ -52,7 +52,7 @@ test('local router serves health/models, requires bearer auth, and exposes no se
 
   const health = await (await fetch(`${base}/health`)).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '0.10.0');
+  assert.equal(health.version, '0.11.0');
   assert.equal(health.providerCount, 11);
   assert.deepEqual(health.profile, { mode: 'isolated', profile: 'Default', browser: 'profil dédié', isolated: true });
 
@@ -87,6 +87,29 @@ test('local router serves health/models, requires bearer auth, and exposes no se
   assert.match(preflight.headers.get('access-control-allow-headers') || '', /Authorization/);
   const corsModels = await fetch(`${base}/v1/models`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(corsModels.headers.get('access-control-allow-origin'), '*');
+
+  // The Responses API is served by the same router, with the same auth, and rejects
+  // malformed payloads the same way instead of pretending to support them.
+  const responsesNoAuth = await fetch(`${base}/v1/responses`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'glm-intl-web:GLM-5-Turbo', input: 'hi' }),
+  });
+  assert.equal(responsesNoAuth.status, 401);
+
+  const responsesMissingModel = await fetch(`${base}/v1/responses`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input: 'hi' }),
+  });
+  assert.equal(responsesMissingModel.status, 400);
+
+  const responsesBadTool = await fetch(`${base}/v1/responses`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'glm-intl-web:GLM-5-Turbo', input: [{ type: 'computer_call' }] }),
+  });
+  assert.equal(responsesBadTool.status, 400);
 
   const invalidModel = await fetch(`${base}/v1/chat/completions`, {
     method: 'POST',

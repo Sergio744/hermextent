@@ -6,6 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BrowserSessions } from './browser-session.mjs';
+import {
+  normalizeResponsesInput,
+  chatCompletionToResponse,
+  newResponseState,
+  chatChunkToResponseEvents,
+  responseCompletedEvents,
+  responsesSseFrame,
+} from './responses-bridge.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const runtimePath = path.join(ROOT, 'gateway', 'dist', 'provider-runtime.mjs');
@@ -24,7 +32,7 @@ const providers = new Map([...plugins].map(([id, plugin]) => [id, {
   ...plugin,
   pageHandler: plugin.contentFetchHandler ?? mainWorldFetch,
 }]));
-const GATEWAY_VERSION = '0.10.0';
+const GATEWAY_VERSION = '0.11.0';
 const DEFAULT_PORT = Number(process.env.HERMEXTENT_GATEWAY_PORT || 20128);
 const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -79,6 +87,7 @@ function sendJson(res, status, value, extraHeaders = {}) {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'X-Hermes-Upstream',
     ...extraHeaders,
   });
   res.end(body);
@@ -248,11 +257,62 @@ function sseWrite(res, payload) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
+// A client-facing stream is either Chat Completions or Responses; both need the same
+// "text arrived / tool call arrived / finished" story, so the provider loop stays untouched.
+function chatSink(res, { requestId, model }) {
+  return {
+    header: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    start: () => undefined,
+    text: text => sseWrite(res, openAiChunk(requestId, model, { content: text })),
+    toolCall: (call, index) => sseWrite(res, openAiChunk(requestId, model, { tool_calls: [{ index, ...call, function: { name: call.function.name, arguments: JSON.stringify(call.function.arguments) } }] })),
+    finish: ({ toolCalls, usage }) => {
+      sseWrite(res, openAiChunk(requestId, model, {}, toolCalls.length ? 'tool_calls' : 'stop'));
+      sseWrite(res, { id: requestId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage });
+      res.end('data: [DONE]\n\n');
+    },
+    fail: message => {
+      sseWrite(res, { error: { message, type: 'provider_error' } });
+      res.end('data: [DONE]\n\n');
+    },
+  };
+}
+
+function responsesSink(res, { requestId, model }) {
+  const state = newResponseState({ model, requestId });
+  let opened = false;
+  const emit = events => { for (const frame of events) res.write(responsesSseFrame(frame)); };
+  return {
+    header: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    start: () => {
+      if (opened) return;
+      opened = true;
+      emit(chatChunkToResponseEvents({}, state));
+    },
+    text: text => {
+      if (!opened) { opened = true; emit(chatChunkToResponseEvents({}, state)); }
+      emit(chatChunkToResponseEvents({ choices: [{ delta: { content: text } }] }, state));
+    },
+    toolCall: (call, index) => {
+      if (!opened) { opened = true; emit(chatChunkToResponseEvents({}, state)); }
+      emit(chatChunkToResponseEvents({ choices: [{ delta: { tool_calls: [{ index, id: call.id, function: { name: call.function.name, arguments: JSON.stringify(call.function.arguments) } }] } }] }, state));
+    },
+    finish: ({ usage }) => {
+      emit(responseCompletedEvents(state, usage));
+      res.end();
+    },
+    fail: message => {
+      const failed = { type: 'response.failed', response: { id: requestId, object: 'response', status: 'failed', model, error: { code: 'provider_error', message } } };
+      res.write(responsesSseFrame({ event: 'response.failed', data: failed }));
+      res.end();
+    },
+  };
+}
+
 function openAiChunk(id, model, delta, finishReason = null) {
   return { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finishReason }] };
 }
 
-async function handleCompletion(req, res, body) {
+async function handleCompletion(req, res, body, { format = 'chat' } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return sendError(res, 400, 'Le corps doit être un objet JSON.');
   if (!Array.isArray(body.messages) || !body.messages.length || body.messages.length > 1000 || body.messages.some(message => !message || typeof message !== 'object')) {
     return sendError(res, 400, 'Liste messages invalide.');
@@ -280,18 +340,20 @@ async function handleCompletion(req, res, body) {
   const xml = createXmlTagParser();
   const stream = Boolean(body.stream);
   const model = `${providerId}:${modelId}`;
+  const sink = stream ? (format === 'responses' ? responsesSink(res, { requestId, model }) : chatSink(res, { requestId, model })) : undefined;
+  const usage = () => usageFor(body.messages, fullText);
   let finalError;
 
   const emitParsed = events => {
     for (const event of events) {
       if (event.type === 'text' && event.text) {
         fullText += event.text;
-        if (stream) sseWrite(res, openAiChunk(requestId, model, { content: event.text }));
+        if (stream) sink.text(event.text);
       } else if (event.type === 'tool_call') {
         if (!event.name || !validToolNames.has(event.name) || !event.arguments || typeof event.arguments !== 'object' || Array.isArray(event.arguments)) continue;
         const call = { id: event.id || randomUUID(), type: 'function', function: { name: event.name, arguments: event.arguments } };
         toolCalls.push(call);
-        if (stream) sseWrite(res, openAiChunk(requestId, model, { tool_calls: [{ index: toolCalls.length - 1, ...call, function: { name: call.function.name, arguments: JSON.stringify(call.function.arguments) } }] }));
+        if (stream) sink.toolCall(call, toolCalls.length - 1);
       }
     }
   };
@@ -346,7 +408,7 @@ async function handleCompletion(req, res, body) {
 
   if (stream) {
     res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
+      ...sink.header,
       'Cache-Control': 'no-cache, no-transform',
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
@@ -354,6 +416,7 @@ async function handleCompletion(req, res, body) {
       'Access-Control-Allow-Origin': '*',
     });
     started = true;
+    sink.start();
   }
   res.on('close', () => {
     if (!res.writableEnded) abortController.abort();
@@ -383,9 +446,14 @@ async function handleCompletion(req, res, body) {
       if (stream) sseWrite(res, openAiChunk(requestId, model, { content: finish.promotedText }));
     }
     if (stream) {
-      sseWrite(res, openAiChunk(requestId, model, {}, toolCalls.length ? 'tool_calls' : 'stop'));
-      sseWrite(res, { id: requestId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage: usageFor(body.messages, fullText) });
-      res.end('data: [DONE]\n\n');
+      sink.finish({ toolCalls, usage: usage() });
+    } else if (format === 'responses') {
+      const chat = {
+        choices: [{ index: 0, message: { role: 'assistant', content: fullText || null, ...(toolCalls.length ? { tool_calls: toolCalls.map(call => ({ ...call, function: { ...call.function, arguments: JSON.stringify(call.function.arguments) } })) } : {}) } }],
+        usage: usage(),
+      };
+      res.setHeader('X-Hermes-Upstream', upstreamOf(providerId) || providerId);
+      sendJson(res, 200, chatCompletionToResponse(chat, { model, requestId }));
     } else {
       const completion = {
         id: requestId,
@@ -393,15 +461,15 @@ async function handleCompletion(req, res, body) {
         created: Math.floor(Date.now() / 1000),
         model,
         choices: [{ index: 0, message: { role: 'assistant', content: fullText || null, ...(toolCalls.length ? { tool_calls: toolCalls.map(call => ({ ...call, function: { ...call.function, arguments: JSON.stringify(call.function.arguments) } })) } : {}) }, finish_reason: toolCalls.length ? 'tool_calls' : 'stop' }],
-        usage: usageFor(body.messages, fullText),
+        usage: usage(),
       };
+      res.setHeader('X-Hermes-Upstream', upstreamOf(providerId) || providerId);
       sendJson(res, 200, completion);
     }
   } catch (error) {
     finalError = String(error?.message || error);
-    if (started && !res.writableEnded) {
-      sseWrite(res, { error: { message: finalError, type: 'provider_error' } });
-      res.end('data: [DONE]\n\n');
+    if (started && !res.writableEnded && sink) {
+      sink.fail(finalError);
     } else if (!res.headersSent) {
       sendError(res, 502, finalError);
     } else {
@@ -459,6 +527,7 @@ const server = createServer(async (req, res) => {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Expose-Headers': 'X-Hermes-Upstream',
       'Access-Control-Max-Age': '600',
     });
     return res.end();
@@ -484,6 +553,18 @@ const server = createServer(async (req, res) => {
     } catch (error) {
       console.error(`[ouvertures de session] ${String(error?.message || error)}`);
       return sendError(res, error.status || 400, String(error.message || error));
+    }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/responses') {
+    if (!authorized(req)) return sendError(res, 401, 'Jeton de passerelle local invalide.');
+    try {
+      const payload = await readJson(req);
+      const normalized = normalizeResponsesInput(payload);
+      if (normalized.error) return sendError(res, 400, normalized.error);
+      return await handleCompletion(req, res, normalized.body, { format: 'responses' });
+    } catch (error) {
+      if (!res.headersSent) return sendError(res, error.status || 500, String(error.message || error));
+      if (!res.writableEnded) res.end();
     }
   }
   if (req.method === 'GET' && url.pathname === '/v1/models') {

@@ -180,15 +180,18 @@ node -e "const t=require('fs').readFileSync(process.env.USERPROFILE+'\.hermes\.e
 | Harness | How to point it at the gateway |
 | --- | --- |
 | **Hermes Agent** | `model.provider: hermes-browser` in `config.yaml` (see below) |
+| **OpenBot (self-hosted coworkers)** | Server settings → Providers → **Custom provider** (base URL `http://127.0.0.1:20128/v1`, model id from `/v1/models`), or in the environment: `OPENAI_BASE_URL=http://127.0.0.1:20128/v1`, `OPENAI_API_KEY=<token>`, `COPILOTKIT_OPENAI_API=chat`. Keep Bots on **Chat Completions**: `BOT_RESPONSES_API=true` is for OpenAI-hosted models and is unnecessary here. |
+| **Qoder (desktop app 0.1.8+)** | Settings → Models → **+ Add** → Provider → Custom → **OpenAI Compatible** → **Chat Completions API** → Base URL `http://127.0.0.1:20128/v1`, API key = token, Model ID typed exactly (e.g. `glm-intl-web:GLM-5-Turbo`) → *Validate and add model*. Qoder also offers a *Responses API* entry: `/v1/responses` is implemented, but prefer Chat Completions, which is the better-tested path. The **Qoder IDE** (1.x) and **Qoder CLI** only expose preset providers without a Base URL field — use the desktop app, or an IDE that accepts a custom endpoint. |
 | **Cline / Roo Code (VS Code)** | Provider: *OpenAI Compatible* → Base URL `http://127.0.0.1:20128/v1`, API key = token, model `glm-intl-web:GLM-5-Turbo`. Enable “supports images/tools” only once you have tested them. |
 | **Continue.dev** | In `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:20128/v1`, `apiKey: <token>`, `model: deepseek-web:deepseek-chat` |
-| **OpenAI Codex CLI / SDKs** | `OPENAI_BASE_URL=http://127.0.0.1:20128/v1` and `OPENAI_API_KEY=<token>`; any OpenAI SDK works with `base_url` set the same way |
+| **OpenAI Codex CLI / SDKs** | `OPENAI_BASE_URL=http://127.0.0.1:20128/v1` and `OPENAI_API_KEY=<token>`; any OpenAI SDK works with `base_url` set the same way. Codex builds that only speak `/v1/responses` are covered by the Responses endpoint below. |
 | **LangChain / LlamaIndex / LiteLLM** | `ChatOpenAI(base_url=..., api_key=...)`, `litellm.completion(model="openai/glm-intl-web:GLM-5-Turbo", api_base=...)` |
 | **Aider** | `aider --openai-api-base http://127.0.0.1:20128/v1 --openai-api-key <token> --model glm-intl-web:GLM-5-Turbo` |
 | **Anything with a “custom OpenAI endpoint” field** | Same three values: base URL, bearer token, model id from `/v1/models` |
 
 ### Compatibility rules
 
+- Two endpoints are implemented: `POST /v1/chat/completions` (primary) and `POST /v1/responses` (translated to the same router; supports `instructions`, `input` as string or message array, function tools, and SSE events `response.created` → `response.output_text.delta` → `response.completed`). Pick whichever your harness offers; Chat Completions is the better-tested path.
 - Model ids may be sent as `provider:model` (preferred), `provider/model`, or the bare model id listed in `/v1/models` — whichever your harness lets you type.
 - Streaming (`stream: true`, SSE with `data: [DONE]`) and non-streaming are both supported; a final usage chunk is sent with an estimated token count, because websites do not report real usage.
 - `tools` / `tool_calls` are translated to the XML convention the web adapters understand. Tool calling depends on the provider's adapter and is **not** guaranteed; test before relying on it.
@@ -198,7 +201,8 @@ node -e "const t=require('fs').readFileSync(process.env.USERPROFILE+'\.hermes\.e
 
 ### Known non-goals
 
-- No `/v1/embeddings`, `/v1/images`, `/v1/audio`, or `/v1/responses` endpoint yet: the web sessions expose chat completions only.
+- No `/v1/embeddings`, `/v1/images`, `/v1/audio`, and no Anthropic `/v1/messages` endpoint: the web sessions expose chat completions only. `/v1/responses` is a translation layer over chat completions, not a native implementation — stateful features (`previous_response_id`, `store`, background mode) are not supported.
+- Harnesses that require a hosted tool protocol (web search, computer use, code interpreter executed server-side) will not find it here; tools are plain function calls translated to the adapters.
 - No automatic fallback/routing across providers (the OmniRoute-style router layer). The model you send is the model that answers; a failure is reported, never silently retried elsewhere.
 - No shared multi-user server: loopback only, one local user.
 

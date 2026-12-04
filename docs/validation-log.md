@@ -98,3 +98,11 @@ Les essais Chrome/Chromium et l’intégration Native Messaging ci-dessous conce
 - Documentation : tableau des harness (Cline/Roo, Continue.dev, Codex CLI/SDK, LangChain/LiteLLM, Aider, tout client « OpenAI compatible »), règles de compatibilité et non-objectifs explicites (pas d’embeddings/images/audio/`responses`, pas de fallback automatique, loopback mono-utilisateur).
 - Vérifié automatiquement : 16 tests Node (dont alias nus, preflight CORS, en-tête CORS sur `/v1/models`, erreur explicite sans `model`) et 18 tests Python.
 - Non vérifié : appel réel depuis Cline/Continue/Aider (aucun de ces clients installé ici), donc aucune garantie d’intégration testée de bout en bout.
+
+## Hermes Web Gateway 0.11.0 — endpoint /v1/responses
+
+- Besoin identifié d’après la documentation publique : OpenBot (CopilotKit) et l’application desktop Qoder 0.1.8+ acceptent un « OpenAI Compatible » avec choix entre **Chat Completions** et **Responses**; Qoder IDE 1.x et Qoder CLI n’exposent en revanche que des fournisseurs prédéfinis, sans champ Base URL.
+- Ajout : `gateway/responses-bridge.mjs` traduit `POST /v1/responses` vers le routeur existant — `instructions` → message système, `input` chaîne ou tableau, `function_call` / `function_call_output`, `tools` au format Responses, et export SSE `response.created`, `response.output_text.delta/done`, `response.completed`, `response.failed`.
+- Sécurité : même authentification bearer, mêmes limites de corps, boucle de fournisseur inchangée (les deux protocoles partagent un « sink » de sortie).
+- Vérifié automatiquement : 21 tests Node, dont traduction d’entrée, rejet des entrées non représentables, aller-retour d’appel d’outil, conversion non-streaming, séquence SSE complète, et 401/400 sur `/v1/responses` sans jeton ou sans `model`.
+- Non vérifié : appel réel depuis OpenBot ou Qoder (logiciels non installés ici); le mode `Responses API` de Qoder n’a pas été testé, seul celui de Chat Completions est recommandé.
