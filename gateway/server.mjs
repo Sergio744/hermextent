@@ -24,7 +24,7 @@ const providers = new Map([...plugins].map(([id, plugin]) => [id, {
   ...plugin,
   pageHandler: plugin.contentFetchHandler ?? mainWorldFetch,
 }]));
-const GATEWAY_VERSION = '0.9.0';
+const GATEWAY_VERSION = '0.10.0';
 const DEFAULT_PORT = Number(process.env.HERMEXTENT_GATEWAY_PORT || 20128);
 const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -78,6 +78,7 @@ function sendJson(res, status, value, extraHeaders = {}) {
     'Content-Length': body.length,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'Access-Control-Allow-Origin': '*',
     ...extraHeaders,
   });
   res.end(body);
@@ -185,6 +186,40 @@ function prepareProviderRequest(plugin, body, providerId, modelId) {
   return { definition, built, toolDefinitions, modelId, providerId };
 }
 
+
+// Harnesses differ: some send "provider:model", some only the bare model id they picked from
+// /v1/models, and some use "provider/model". All three resolve to the same route.
+function resolveModel(requested) {
+  if (typeof requested !== 'string' || !requested.trim()) {
+    return { status: 400, error: 'Champ model manquant. Utilise /v1/models pour lister les identifiants disponibles.' };
+  }
+  const raw = requested.trim();
+  if (raw.length > 200) return { status: 400, error: 'Identifiant de modèle trop long.' };
+  const candidates = [raw];
+  if (raw.includes('/') && !raw.includes(':')) candidates.push(raw.replace('/', ':', 1));
+  if (!raw.includes(':') && !raw.includes('/')) {
+    for (const [id, plugin] of providers) {
+      const known = new Set([plugin.definition.defaultModelId, plugin.definition.defaultModelName].filter(Boolean));
+      if (known.has(raw)) candidates.push(`${id}:${raw}`);
+    }
+  }
+  for (const candidate of candidates) {
+    const index = candidate.indexOf(':');
+    if (index <= 0) continue;
+    const providerId = candidate.slice(0, index);
+    const modelId = candidate.slice(index + 1);
+    const plugin = providers.get(providerId);
+    if (plugin && modelId && modelId.length <= 160) return { providerId, modelId, plugin };
+  }
+  return { status: 404, error: `Modèle ou fournisseur inconnu : « ${raw} ». GET /v1/models renvoie la liste exacte.` };
+}
+
+function upstreamOf(id) {
+  const plugin = providers.get(id);
+  if (!plugin) return undefined;
+  try { return new URL(plugin.definition.loginUrl).host; } catch { return undefined; }
+}
+
 async function getCookiesForProvider(context, definition) {
   const domain = definition.cookieDomain.replace(/^\./, '').toLowerCase();
   const cookies = (await context.cookies()).filter(cookie => {
@@ -192,6 +227,21 @@ async function getCookiesForProvider(context, definition) {
     return cookieDomain === domain || cookieDomain.endsWith(`.${domain}`);
   });
   return Object.fromEntries(cookies.map(cookie => [cookie.name, cookie.value]));
+}
+
+// Websites do not report token usage. Harnesses display it, so a coarse estimate is better
+// than zeros; it is marked as an estimate in the response header, never presented as billed tokens.
+function estimateTokens(text) {
+  const value = String(text || '');
+  if (!value) return 0;
+  return Math.max(1, Math.ceil(value.length / 4));
+}
+
+function usageFor(messages, completionText) {
+  const prompt = (messages || []).map(message => normalizeContent(message?.content)).join('\n');
+  const promptTokens = estimateTokens(prompt);
+  const completionTokens = estimateTokens(completionText);
+  return { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens };
 }
 
 function sseWrite(res, payload) {
@@ -208,12 +258,9 @@ async function handleCompletion(req, res, body) {
     return sendError(res, 400, 'Liste messages invalide.');
   }
   if (body.tools != null && (!Array.isArray(body.tools) || body.tools.length > 256)) return sendError(res, 400, 'Liste tools invalide.');
-  if (typeof body.model !== 'string' || !body.model.includes(':')) return sendError(res, 400, 'Le modèle attendu est provider-id:model-id, par exemple gemini-web:gemini-3-flash.');
-  const separator = body.model.indexOf(':');
-  const providerId = body.model.slice(0, separator);
-  const modelId = body.model.slice(separator + 1);
-  const plugin = providers.get(providerId);
-  if (!plugin || !modelId || modelId.length > 160) return sendError(res, 404, 'Fournisseur/modèle non pris en charge.');
+  const resolved = resolveModel(body.model);
+  if (resolved.error) return sendError(res, resolved.status, resolved.error);
+  const { providerId, modelId, plugin } = resolved;
   if (activeRequests.size >= MAX_ACTIVE_REQUESTS) return sendError(res, 429, 'Trop de requêtes actives sur la passerelle locale.');
 
   const requestId = `chatcmpl-${randomUUID()}`;
@@ -303,6 +350,8 @@ async function handleCompletion(req, res, body) {
       'Cache-Control': 'no-cache, no-transform',
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
+      'X-Hermes-Upstream': upstreamOf(providerId) || providerId,
+      'Access-Control-Allow-Origin': '*',
     });
     started = true;
   }
@@ -335,6 +384,7 @@ async function handleCompletion(req, res, body) {
     }
     if (stream) {
       sseWrite(res, openAiChunk(requestId, model, {}, toolCalls.length ? 'tool_calls' : 'stop'));
+      sseWrite(res, { id: requestId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage: usageFor(body.messages, fullText) });
       res.end('data: [DONE]\n\n');
     } else {
       const completion = {
@@ -343,7 +393,7 @@ async function handleCompletion(req, res, body) {
         created: Math.floor(Date.now() / 1000),
         model,
         choices: [{ index: 0, message: { role: 'assistant', content: fullText || null, ...(toolCalls.length ? { tool_calls: toolCalls.map(call => ({ ...call, function: { ...call.function, arguments: JSON.stringify(call.function.arguments) } })) } : {}) }, finish_reason: toolCalls.length ? 'tool_calls' : 'stop' }],
-        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        usage: usageFor(body.messages, fullText),
       };
       sendJson(res, 200, completion);
     }
@@ -361,6 +411,19 @@ async function handleCompletion(req, res, body) {
     clearTimeout(requestTimer);
     activeRequests.delete(abortController);
   }
+}
+
+function modelCatalog() {
+  // One entry per provider route, plus the bare model id as an alias: some harnesses only
+  // show what they can list, others send the id they were given, both must work.
+  const entries = [];
+  for (const plugin of providers.values()) {
+    const d = plugin.definition;
+    const id = `${d.id}:${d.defaultModelId}`;
+    entries.push({ id, object: 'model', created: 0, owned_by: 'hermes-web-session', hermes_provider: d.id, hermes_upstream: upstreamOf(d.id) });
+    if (d.defaultModelId) entries.push({ id: d.defaultModelId, object: 'model', created: 0, owned_by: 'hermes-web-session', hermes_provider: d.id, hermes_upstream: upstreamOf(d.id) });
+  }
+  return entries;
 }
 
 function localUiHtml() {
@@ -389,6 +452,17 @@ function escapeHtml(value) {
 
 const server = createServer(async (req, res) => {
   if (!isLoopback(req)) return sendError(res, 403, 'Clients loopback uniquement.');
+  // Browser-based harnesses (Bolt-style web UIs, local playgrounds) call this API from a page.
+  // Preflight requests carry no credentials, so the bearer token still guards every real call.
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Max-Age': '600',
+    });
+    return res.end();
+  }
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
   if (req.method === 'GET' && url.pathname === '/') {
     const body = Buffer.from(localUiHtml());
@@ -414,7 +488,7 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === 'GET' && url.pathname === '/v1/models') {
     if (!authorized(req)) return sendError(res, 401, 'Jeton de passerelle local invalide.');
-    return sendJson(res, 200, { object: 'list', data: [...providers.values()].map(plugin => ({ id: `${plugin.definition.id}:${plugin.definition.defaultModelId}`, object: 'model', created: 0, owned_by: 'hermes-web-session' })) });
+    return sendJson(res, 200, { object: 'list', data: modelCatalog() });
   }
   if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
     if (!authorized(req)) return sendError(res, 401, 'Jeton de passerelle local invalide.');

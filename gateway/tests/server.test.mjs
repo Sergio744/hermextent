@@ -52,7 +52,7 @@ test('local router serves health/models, requires bearer auth, and exposes no se
 
   const health = await (await fetch(`${base}/health`)).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '0.9.0');
+  assert.equal(health.version, '0.10.0');
   assert.equal(health.providerCount, 11);
   assert.deepEqual(health.profile, { mode: 'isolated', profile: 'Default', browser: 'profil dédié', isolated: true });
 
@@ -62,12 +62,31 @@ test('local router serves health/models, requires bearer auth, and exposes no se
   const modelsResponse = await fetch(`${base}/v1/models`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(modelsResponse.status, 200);
   const models = await modelsResponse.json();
-  assert.equal(models.data.length, 11);
+  const routes = models.data.filter(model => model.id.includes(':'));
+  assert.equal(routes.length, 11);
   assert.ok(models.data.some(model => model.id === 'gemini-web:gemini-3-flash'));
+  // Bare model ids must be listed and resolvable, for harnesses that only pick from /v1/models.
+  assert.ok(models.data.some(model => model.id === 'GLM-5-Turbo' && model.hermes_provider === 'glm-web'));
+  assert.equal(models.data.find(model => model.id === 'glm-intl-web:GLM-5-Turbo').hermes_upstream, 'chat.z.ai');
 
   const providerStatus = await (await fetch(`${base}/api/providers`)).json();
   assert.equal(providerStatus.length, 11);
   assert.ok(providerStatus.every(provider => provider.authenticated === false));
+
+  const missingModel = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  assert.equal(missingModel.status, 400);
+  assert.match((await missingModel.json()).error.message, /\/v1\/models/);
+
+  const preflight = await fetch(`${base}/v1/chat/completions`, { method: 'OPTIONS' });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+  assert.match(preflight.headers.get('access-control-allow-headers') || '', /Authorization/);
+  const corsModels = await fetch(`${base}/v1/models`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(corsModels.headers.get('access-control-allow-origin'), '*');
 
   const invalidModel = await fetch(`${base}/v1/chat/completions`, {
     method: 'POST',

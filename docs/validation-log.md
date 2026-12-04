@@ -90,3 +90,11 @@ Les essais Chrome/Chromium et l’intégration Native Messaging ci-dessous conce
 - Correctifs : chaque agent fournisseur navigate toujours sur l’origine de son `loginUrl` avant d’exécuter le handler (aucune contamination croisée possible); réutilisation d’onglet limitée au bon hôte; le dashboard affiche l’hôte de chaque fournisseur en lien cliquable; README corrigé (`chat.z.ai` = `glm-intl-web`); script anti-détection appliqué aussi en mode attach.
 - Vérifié automatiquement : un onglet DeepSeek ne reçoit jamais une requête `glm-intl-web` (navigation forcée vers `chat.z.ai`), absence de rechargement quand l’origine est déjà correcte, réutilisation d’onglet conservée, 16 tests Node et 18 tests Python au vert.
 - Non vérifié : réponse réelle de `chat.z.ai` (aucun navigateur ni compte dans l’environnement).
+
+## Hermes Web Gateway 0.10.0 — client-agnostique
+
+- Demande utilisateur : ne pas dépendre de Hermes Agent seul, utiliser le gateway depuis d’autres harness (IDE, CLI, SDK).
+- Correctifs de compatibilité : résolution des identifiants `provider:model`, `provider/model` et identifiant nu listé par `/v1/models`; catalogue doublé avec alias nus et champs `hermes_provider` / `hermes_upstream`; en-têtes CORS et réponse au preflight `OPTIONS` pour les clients navigateur; bloc `usage` estimé (les sites ne rapportent pas de tokens) au lieu de zéros, y compris en streaming; en-tête `X-Hermes-Upstream`; messages d’erreur renvoyant vers `/v1/models`.
+- Documentation : tableau des harness (Cline/Roo, Continue.dev, Codex CLI/SDK, LangChain/LiteLLM, Aider, tout client « OpenAI compatible »), règles de compatibilité et non-objectifs explicites (pas d’embeddings/images/audio/`responses`, pas de fallback automatique, loopback mono-utilisateur).
+- Vérifié automatiquement : 16 tests Node (dont alias nus, preflight CORS, en-tête CORS sur `/v1/models`, erreur explicite sans `model`) et 18 tests Python.
+- Non vérifié : appel réel depuis Cline/Continue/Aider (aucun de ces clients installé ici), donc aucune garantie d’intégration testée de bout en bout.

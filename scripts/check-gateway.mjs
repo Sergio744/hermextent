@@ -35,8 +35,10 @@ if (models.status === 401) {
   process.exit(1);
 }
 const list = await models.json();
-console.log(`Modèles proposés (${list.data.length}) :`);
-for (const entry of list.data) console.log(`  - ${entry.id}`);
+// Routes only: the bare aliases are listed too, but they duplicate every provider.
+const routes = list.data.filter(entry => String(entry.id).includes(':'));
+console.log(`Modèles proposés (${routes.length} routes, alias sans préfixe acceptés) :`);
+for (const entry of routes) console.log(`  - ${entry.id}`.padEnd(42) + `→ ${entry.hermes_upstream || ''}`);
 // Accept the model id with any casing, and explain the closest match instead of failing silently.
 const exact = requested && list.data.find(entry => entry.id.toLowerCase() === requested.toLowerCase());
 const model = exact?.id ?? (requested ? undefined : list.data.find(entry => entry.id.startsWith('glm-web:'))?.id);

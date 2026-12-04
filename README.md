@@ -1,6 +1,6 @@
 # Hermes Web Gateway
 
-**Hermes Web Gateway** is a local OpenAI-compatible router for Hermes Agent. Instead of installing a Hermes extension in Chrome and connecting it with Native Messaging, it opens a dedicated, persistent browser profile and uses the web sessions you sign into there. No provider API key is required; normal provider account limits, plans, policies, and website changes still apply.
+**Hermes Web Gateway** is a local OpenAI-compatible router. Hermes Agent is the default, documented client, but any harness that accepts a custom OpenAI base URL can use it (see [Use it from any harness](#use-it-from-any-harness-not-only-hermes)). Instead of installing a Hermes extension in Chrome and connecting it with Native Messaging, it opens a dedicated, persistent browser profile and uses the web sessions you sign into there. No provider API key is required; normal provider account limits, plans, policies, and website changes still apply.
 
 > **Status: experimental preview, not production-validated.** The local gateway, browser-session manager, Hermes provider profile, and adapters for 11 web providers are implemented. Automated tests cover the local HTTP contract and adapter logic. No provider website, Playwright-controlled login, real Hermes runtime, or end-to-end generation has yet been validated in a real user environment. Do not assume any provider works until it is tested.
 
@@ -158,6 +158,49 @@ model:
 Restart Hermes Desktop/Agent so it reloads the provider profile, then send a message in Hermes. The gateway terminal should log the request, and the answer must come from the provider site you are signed into.
 
 Sign-in mapping for the sites you already opened: **chat.z.ai → `glm-intl-web`**, **chatglm.cn → `glm-web`**, **chat.deepseek.com → `deepseek-web`**, **chatgpt.com → `chatgpt-web`**, **gemini.google.com → `gemini-web`**, **claude.ai → `claude-web`**, **kimi.com → `kimi-web`**, **chat.qwen.ai → `qwen-web`**, **doubao.com → `doubao-web`**, **chatglm.cn → `glm-web`**, **rakuten.co.jp → `rakuten-web`**.
+
+## Use it from any harness (not only Hermes)
+
+The gateway is a plain OpenAI-compatible API. Hermes is one client among others: nothing in the endpoint requires it, and the local credential is just a bearer token.
+
+```text
+Base URL : http://127.0.0.1:20128/v1
+API key  : the value of HERMEXTENT_BRIDGE_TOKEN in %USERPROFILE%\.hermes\.env
+Models   : GET /v1/models  (e.g. glm-intl-web:GLM-5-Turbo, or the bare alias GLM-5-Turbo)
+```
+
+Retrieve the key without printing it into a shell history you share:
+
+```powershell
+node -e "const t=require('fs').readFileSync(process.env.USERPROFILE+'\.hermes\.env','utf8');console.log(t.match(/^HERMEXTENT_BRIDGE_TOKEN=(.*)$/m)[1])"
+```
+
+### Clients that work with an OpenAI base URL
+
+| Harness | How to point it at the gateway |
+| --- | --- |
+| **Hermes Agent** | `model.provider: hermes-browser` in `config.yaml` (see below) |
+| **Cline / Roo Code (VS Code)** | Provider: *OpenAI Compatible* → Base URL `http://127.0.0.1:20128/v1`, API key = token, model `glm-intl-web:GLM-5-Turbo`. Enable “supports images/tools” only once you have tested them. |
+| **Continue.dev** | In `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:20128/v1`, `apiKey: <token>`, `model: deepseek-web:deepseek-chat` |
+| **OpenAI Codex CLI / SDKs** | `OPENAI_BASE_URL=http://127.0.0.1:20128/v1` and `OPENAI_API_KEY=<token>`; any OpenAI SDK works with `base_url` set the same way |
+| **LangChain / LlamaIndex / LiteLLM** | `ChatOpenAI(base_url=..., api_key=...)`, `litellm.completion(model="openai/glm-intl-web:GLM-5-Turbo", api_base=...)` |
+| **Aider** | `aider --openai-api-base http://127.0.0.1:20128/v1 --openai-api-key <token> --model glm-intl-web:GLM-5-Turbo` |
+| **Anything with a “custom OpenAI endpoint” field** | Same three values: base URL, bearer token, model id from `/v1/models` |
+
+### Compatibility rules
+
+- Model ids may be sent as `provider:model` (preferred), `provider/model`, or the bare model id listed in `/v1/models` — whichever your harness lets you type.
+- Streaming (`stream: true`, SSE with `data: [DONE]`) and non-streaming are both supported; a final usage chunk is sent with an estimated token count, because websites do not report real usage.
+- `tools` / `tool_calls` are translated to the XML convention the web adapters understand. Tool calling depends on the provider's adapter and is **not** guaranteed; test before relying on it.
+- CORS preflight is answered, so browser-based harnesses on `localhost` can call the gateway. Every real call still needs the bearer token.
+- One gateway process drives one browser window. Concurrent requests to the same provider are serialized; different providers run in parallel.
+- The response header `X-Hermes-Upstream` names the website that answered, which makes it obvious which platform served a request.
+
+### Known non-goals
+
+- No `/v1/embeddings`, `/v1/images`, `/v1/audio`, or `/v1/responses` endpoint yet: the web sessions expose chat completions only.
+- No automatic fallback/routing across providers (the OmniRoute-style router layer). The model you send is the model that answers; a failure is reported, never silently retried elsewhere.
+- No shared multi-user server: loopback only, one local user.
 
 ## Configure Hermes
 
