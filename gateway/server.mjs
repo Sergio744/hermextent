@@ -24,7 +24,7 @@ const providers = new Map([...plugins].map(([id, plugin]) => [id, {
   ...plugin,
   pageHandler: plugin.contentFetchHandler ?? mainWorldFetch,
 }]));
-const GATEWAY_VERSION = '0.8.0';
+const GATEWAY_VERSION = '0.9.0';
 const DEFAULT_PORT = Number(process.env.HERMEXTENT_GATEWAY_PORT || 20128);
 const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -366,10 +366,11 @@ async function handleCompletion(req, res, body) {
 function localUiHtml() {
   const entries = [...providers.values()].map(plugin => {
     const d = plugin.definition;
-    return `<article><div><strong>${escapeHtml(d.name)}</strong><small>${escapeHtml(d.id)}:${escapeHtml(d.defaultModelId)}</small></div><button data-provider="${escapeHtml(d.id)}">Ouvrir la session web</button><span class="status" id="s-${escapeHtml(d.id)}">Session non vérifiée</span></article>`;
+    // The site address is shown: several GLM/Qwen entries look alike but point to different platforms.
+    return `<article><div><strong>${escapeHtml(d.name)}</strong><small>${escapeHtml(d.id)}:${escapeHtml(d.defaultModelId)}</small><small class="site"><a href="${escapeHtml(d.loginUrl)}" target="_blank" rel="noreferrer">${escapeHtml(new URL(d.loginUrl).host)}</a></small></div><button data-provider="${escapeHtml(d.id)}">Ouvrir la session web</button><span class="status" id="s-${escapeHtml(d.id)}">Session non vérifiée</span></article>`;
   }).join('');
   return `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="hermes-ui-token" content="${uiToken}"><title>Hermes Web Gateway</title><style>
-    :root{color-scheme:dark;font:15px system-ui;background:#0b1020;color:#e8edf8}body{max-width:850px;margin:48px auto;padding:0 20px}h1{font-size:28px;margin-bottom:8px}p{color:#aab6cc;line-height:1.5}.hint{padding:14px 16px;border:1px solid #293650;border-radius:12px;background:#111a2d;margin:22px 0}article{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;padding:15px 0;border-bottom:1px solid #24304a}small{display:block;color:#96a7c4;margin-top:5px}button{border:0;border-radius:8px;padding:10px 14px;background:#6f8cff;color:#081126;font-weight:700;cursor:pointer}button:hover{background:#91a6ff}.status{font-size:13px;color:#9baac3}.ok{color:#63d6a0}.banner{margin:18px 0;padding:12px 14px;border-radius:10px;border:1px solid #2c3a58;background:#141e33}.banner.bad{border-color:#7a3040;background:#2a1420;color:#ffb4c0}.banner.good{border-color:#2f6b52;background:#10241c;color:#8ff0c0}.build{font-size:12px;color:#7c8db0;vertical-align:middle}@media(max-width:650px){article{grid-template-columns:1fr auto}.status{grid-column:1/-1}}
+    :root{color-scheme:dark;font:15px system-ui;background:#0b1020;color:#e8edf8}body{max-width:850px;margin:48px auto;padding:0 20px}h1{font-size:28px;margin-bottom:8px}p{color:#aab6cc;line-height:1.5}.hint{padding:14px 16px;border:1px solid #293650;border-radius:12px;background:#111a2d;margin:22px 0}article{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;padding:15px 0;border-bottom:1px solid #24304a}small{display:block;color:#96a7c4;margin-top:5px}button{border:0;border-radius:8px;padding:10px 14px;background:#6f8cff;color:#081126;font-weight:700;cursor:pointer}button:hover{background:#91a6ff}.status{font-size:13px;color:#9baac3}.ok{color:#63d6a0}.banner{margin:18px 0;padding:12px 14px;border-radius:10px;border:1px solid #2c3a58;background:#141e33}.banner.bad{border-color:#7a3040;background:#2a1420;color:#ffb4c0}.banner.good{border-color:#2f6b52;background:#10241c;color:#8ff0c0}.build{font-size:12px;color:#7c8db0;vertical-align:middle}.site a{color:#8ea4e0;font-size:12px;text-decoration:none}@media(max-width:650px){article{grid-template-columns:1fr auto}.status{grid-column:1/-1}}
     </style><body><h1>Hermes Web Gateway <span class="build">v${GATEWAY_VERSION}</span></h1><p>Passerelle locale pour utiliser les sessions web connectées, sans extension Chrome et sans clé API fournisseur.</p><div class="hint"><strong>Connexion locale seulement.</strong> ${sessions.describeProfile().mode === 'attach'
   ? `Le gateway pilote le navigateur que tu as ouvert en mode pilotable (${escapeHtml(sessions.describeProfile().browser)}). Il n’ouvre aucun profil neuf : il utilise tes onglets et tes connexions. Garde cette fenêtre ouverte.`
   : sessions.describeProfile().isolated

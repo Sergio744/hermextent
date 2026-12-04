@@ -126,3 +126,28 @@ test('gateway-launched browsers hide the automation flags that block Google sign
   assert.ok(STEALTH_LAUNCH_OPTIONS.args.includes('--no-first-run'));
   assert.equal(STEALTH_LAUNCH_OPTIONS.args.some(arg => arg.includes('--enable-automation')), false);
 });
+
+test('a provider request always runs on the provider origin, never on a leftover tab', async () => {
+  const { BrowserSessions } = await import('../browser-session.mjs');
+  const visited = [];
+  const page = {
+    _url: 'https://chat.deepseek.com/a/chat/s/abc',
+    isClosed: () => false,
+    url() { return this._url; },
+    async goto(url) { visited.push(url); this._url = url; },
+    exposeFunction: async () => undefined,
+    addInitScript: async () => undefined,
+    on: () => undefined,
+  };
+  const context = { pages: () => [page], newPage: async () => page, on: () => undefined };
+  const sessions = new BrowserSessions({ hermesHome: '/tmp/unused', providers: new Map(), profileMode: 'attach' });
+  sessions.ensureBrowser = async () => context;
+
+  // glm-intl-web lives on chat.z.ai, but the only tab is a DeepSeek conversation: it must navigate.
+  await sessions._getPageForTest({ id: 'glm-intl-web', loginUrl: 'https://chat.z.ai' });
+  assert.deepEqual(visited, ['https://chat.z.ai'], 'the wrong platform must never receive the request');
+
+  // Second call on the right origin must not reload the page and lose the conversation.
+  await sessions._getPageForTest({ id: 'glm-intl-web', loginUrl: 'https://chat.z.ai' });
+  assert.deepEqual(visited, ['https://chat.z.ai']);
+});

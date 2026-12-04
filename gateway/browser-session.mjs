@@ -51,6 +51,13 @@ export const DEFAULT_DEBUG_URL = 'http://127.0.0.1:9222';
 // advertises itself as automated ("Ce navigateur ou cette application ne sont peut-être pas
 // sûrs"). Playwright adds --enable-automation and an --enable-blink-features flag of its own;
 // these options hide that, which is required for a normal user sign-in to be possible.
+// Runs before any page script: hides the automation marker identity providers look at.
+export const STEALTH_INIT_SCRIPT = () => {
+  try {
+    Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
+  } catch { /* older engines */ }
+};
+
 export const STEALTH_LAUNCH_OPTIONS = {
   ignoreDefaultArgs: ['--enable-automation'],
   args: [
@@ -198,6 +205,9 @@ export class BrowserSessions {
         } catch (error) {
           throw new Error(`Connexion au navigateur impossible sur ${this.attachUrl} : ${String(error?.message || error).split('\n')[0]}`);
         }
+        // An attached window may still have "Chrome is being controlled by automated test
+        // software" exposure on reload, so the same anti-detection script is applied to the
+        // pages we touch (init scripts apply on navigation, not retroactively).
         this.attached = true;
         this.plan = { mode: 'attach', userDataDir: this.attachUrl, profileDirectory: undefined, isolated: false, browserLabel: probe.browser };
         this.context = context;
@@ -223,11 +233,7 @@ export class BrowserSessions {
           viewport: null,
         });
         // navigator.webdriver must read false for identity providers that inspect it.
-        await context.addInitScript(() => {
-          try {
-            Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
-          } catch { /* older engines */ }
-        });
+        await context.addInitScript(STEALTH_INIT_SCRIPT);
       } catch (error) {
         this.launchPromise = undefined;
         const message = String(error?.message || error);
@@ -254,20 +260,22 @@ export class BrowserSessions {
 
   async #getPage(provider) {
     const context = await this.ensureBrowser();
-    let page = this.pages.get(provider.id);
-    if ((!page || page.isClosed()) && this.profileMode === 'attach') {
+    const stored = this.pages.get(provider.id);
+    let page = stored?.page;
+    if (this.profileMode === 'attach' && (!page || page.isClosed())) {
       // Reuse the tab the user already has open on the provider site instead of opening
       // yet another one in the same browser window.
       const host = new URL(provider.loginUrl).host;
+      let reused;
       for (const candidate of context.pages()) {
         if (candidate.isClosed()) continue;
         try {
-          if (new URL(candidate.url()).host === host) { page = candidate; break; }
+          if (new URL(candidate.url()).host === host) { reused = candidate; break; }
         } catch { /* ignore pages without a URL */ }
       }
-      if (page) {
+      if (reused) {
+        page = reused;
         this.pages.set(provider.id, { page, active: undefined });
-        return { page, pageState: this.pages.get(provider.id) };
       }
     }
     if (!page || page.isClosed()) {
@@ -298,14 +306,18 @@ export class BrowserSessions {
       page.on('crash', () => {
         if (pageState.active) pageState.active.queue.fail(new Error('La page fournisseur a planté.'));
       });
-    } else {
-      page = page.page;
     }
 
+    // The provider handler must run on the provider's own origin: its site APIs, tokens and
+    // telemetry are origin-bound. Staying on whatever tab the user had open (another provider,
+    // a chat thread, the gateway dashboard) was why a request could target the wrong platform.
     const expectedOrigin = new URL(provider.loginUrl).origin;
-    if (page.url() === 'about:blank' || new URL(page.url()).origin !== expectedOrigin) {
+    let currentOrigin;
+    try { currentOrigin = new URL(page.url()).origin; } catch { currentOrigin = undefined; }
+    if (currentOrigin !== expectedOrigin) {
       await page.goto(provider.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     }
+    await page.addInitScript(STEALTH_INIT_SCRIPT).catch(() => undefined);
     return { page, pageState: this.pages.get(provider.id) };
   }
 

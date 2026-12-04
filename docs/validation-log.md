@@ -82,3 +82,11 @@ Les essais Chrome/Chromium et l’intégration Native Messaging ci-dessous conce
 - Ajout : les mêmes options anti-détection d’automatisation dans `chrome:debug` que dans les navigateurs lancés par le gateway.
 - Référence mesurée : `glm-web:glm-4.6` est le modèle par défaut du fournisseur; `glm-intl-web:glm-4.6` couvre l’interface internationale.
 - Non vérifié : réponse réelle d’un fournisseur (aucun navigateur ni compte dans l’environnement de test).
+
+## Hermes Web Gateway 0.9.0 — origine du fournisseur et confusion GLM
+
+- Symptôme rapporté : une requête `glm-intl-web` n’utilisait pas `chat.z.ai`; l’utilisateur se demandait pourquoi la « mauvaise plateforme » était ouverte.
+- Cause identifiée dans le code : `glm-intl-web` pointe bien sur `https://chat.z.ai` et `glm-web` sur `https://chatglm.cn`, mais l’interface n’affichait pas les domaines, et un onglet déjà présent sur un autre domaine pouvait être réutilisé comme page d’exécution. La navigation n’avait lieu que si la page était `about:blank`.
+- Correctifs : chaque agent fournisseur navigate toujours sur l’origine de son `loginUrl` avant d’exécuter le handler (aucune contamination croisée possible); réutilisation d’onglet limitée au bon hôte; le dashboard affiche l’hôte de chaque fournisseur en lien cliquable; README corrigé (`chat.z.ai` = `glm-intl-web`); script anti-détection appliqué aussi en mode attach.
+- Vérifié automatiquement : un onglet DeepSeek ne reçoit jamais une requête `glm-intl-web` (navigation forcée vers `chat.z.ai`), absence de rechargement quand l’origine est déjà correcte, réutilisation d’onglet conservée, 16 tests Node et 18 tests Python au vert.
+- Non vérifié : réponse réelle de `chat.z.ai` (aucun navigateur ni compte dans l’environnement).

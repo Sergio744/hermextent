@@ -98,6 +98,7 @@ Never paste your Google password into the gateway or into a chat: it is only eve
 
 - **“Jeton d’interface manquant ou périmé”** — the dashboard you are looking at was loaded before the current gateway started, or it was opened through another host. Refresh `http://127.0.0.1:20128`; the anti-CSRF token changes on every gateway restart, so an old tab must be reloaded. The dashboard token is a random per-process secret, not your provider credential.
 - **“Aucun navigateur à piloter sur http://127.0.0.1:9222”** — the attach route needs the debug window: run `npm run chrome:debug` first, leave it open, then start the gateway.
+- **A request lands on the wrong GLM/Qwen platform** — `glm-intl-web` is `chat.z.ai`, `glm-web` is `chatglm.cn`; `qwen-web` is `chat.qwen.ai`, `qwen-cn-web` is the mainland console. The dashboard now prints each provider's host next to its model id. A request always runs on its provider's own origin, so the wrong platform can no longer receive it.
 - **The provider site opens signed out** — you are using the dedicated profile. Switch to `npm run gateway:chrome` (or `edge`) to reuse your existing sessions, after closing that browser.
 - **No browser window opens** — Chrome/Edge was not found. Install it, or set `HERMES_BROWSER_EXECUTABLE` to the full `chrome.exe`/`msedge.exe` path and restart the gateway. The gateway never downloads a browser.
 - **A provider says the session is unverified** — sign in inside the dedicated window, keep it open, then refresh the dashboard. The cookie indicator is only a heuristic.
@@ -156,7 +157,7 @@ model:
 
 Restart Hermes Desktop/Agent so it reloads the provider profile, then send a message in Hermes. The gateway terminal should log the request, and the answer must come from the provider site you are signed into.
 
-Sign-in mapping for the sites you already opened: **chat.z.ai → `glm-web`** (or `glm-intl-web` for the international chat), **chat.deepseek.com → `deepseek-web`**, **chatgpt.com → `chatgpt-web`**, **gemini.google.com → `gemini-web`**, **claude.ai → `claude-web`**, **kimi.com → `kimi-web`**, **chat.qwen.ai → `qwen-web`**, **doubao.com → `doubao-web`**, **chatglm.cn → `glm-web`**, **rakuten.co.jp → `rakuten-web`**.
+Sign-in mapping for the sites you already opened: **chat.z.ai → `glm-intl-web`**, **chatglm.cn → `glm-web`**, **chat.deepseek.com → `deepseek-web`**, **chatgpt.com → `chatgpt-web`**, **gemini.google.com → `gemini-web`**, **claude.ai → `claude-web`**, **kimi.com → `kimi-web`**, **chat.qwen.ai → `qwen-web`**, **doubao.com → `doubao-web`**, **chatglm.cn → `glm-web`**, **rakuten.co.jp → `rakuten-web`**.
 
 ## Configure Hermes
 
